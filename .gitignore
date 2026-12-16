@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.apk
+*.aab
+*.ipa
+*.dmg
+*.keystore
+.env
+.env.*
+*.xcresult
+*.log
+

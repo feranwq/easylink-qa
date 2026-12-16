@@ -1,0 +1,35 @@
+name: EasyLink public QA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  released-service:
+    name: Published service API smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check the QA harness
+        run: |
+          bash -n qa/service_smoke.sh
+          python3 -B -m unittest discover -s tests -v
+      - name: Start and check the published service
+        run: bash qa/service_smoke.sh
+
+  released-android-asset:
+    name: Published Android APK integrity (no emulator)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Verify published Android package
+        run: bash qa/android_release_smoke.sh inspect
+
