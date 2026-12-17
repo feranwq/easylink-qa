@@ -1,0 +1,29 @@
+name: Published macOS desktop E2E QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/public-client-e2e]
+    paths:
+      - '.github/workflows/macos-public-e2e.yml'
+      - 'qa/macos_public_e2e/**'
+      - 'qa/service_probe.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: published-macos-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-macos:
+    name: Published macOS app and isolated service via system clipboard
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Run the released desktop app and verify both clipboard directions
+        run: bash qa/macos_public_e2e/run.sh

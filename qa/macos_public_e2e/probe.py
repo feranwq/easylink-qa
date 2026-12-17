@@ -1,0 +1,187 @@
+"""Real desktop auto-sync, observed independently at the two ends of the wire."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import plistlib
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from qa.service_probe import ACCOUNTS, CLIPBOARD, Failure, Probe, basic, check
+
+ORIGIN = "http://127.0.0.1:5033"
+
+
+def pasteboard(text: str | None = None) -> str:
+    action = "pbpaste" if text is None else "pbcopy"
+    result = subprocess.run(["/usr/bin/" + action], input=None if text is None else text.encode(),
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=6, check=True)
+    return result.stdout.decode()
+
+
+def server_environment(passwords: tuple[str, ...]) -> dict[str, str]:
+    env = {
+        "ASPNETCORE_URLS": ORIGIN,
+        "Kestrel__Endpoints__http__Url": ORIGIN,
+        "AppSettings__Database__Provider": "sqlite",
+        "AppSettings__ApiKeyAuth__Enabled": "true",
+        "AppSettings__ApiKeyAuth__ValidationUrl": "",
+        "AppSettings__PlanEnforcement__Enabled": "false",
+        "AppSettings__ObjectStorage__Enabled": "false",
+        "AppSettings__NativeNotification__Enabled": "false",
+        "AppSettings__NativeNotification__Apns__Enabled": "false",
+        "Logging__LogLevel__Default": "Warning",
+    }
+    for n, (user, password) in enumerate(zip(ACCOUNTS, passwords)):
+        for key, value in (("UserId", user), ("UserName", user), ("Password", password)):
+            env[f"AppSettings__Users__{n}__{key}"] = value
+    return env
+
+
+def configure(directory: Path, bearer: str) -> None:
+    # Only the disposable runner gets the public desktop application's user
+    # settings. Auto-sync is intentional: no debug hooks or test-control API.
+    settings = {
+        "Program": {"CheckUpdateOnStartUp": False, "AutoDownloadUpdate": False,
+                    "HideWindowOnStartup": False},
+        "Account": {"AccountId": "1", "AccountType": "SyncClipboard"},
+        "SavedAccounts": {"SyncClipboard": {"1": {
+            "RemoteURL": ORIGIN, "ApiKey": bearer.removeprefix("Bearer "), "Name": "QA",
+        }}},
+        "SyncService": {"SyncSwitchOn": True, "PushSwitchOn": True, "PullSwitchOn": True,
+                        "EnableUploadText": True, "IntervalTime": 2, "NotifyOnDownloaded": False},
+        "History": {"EnableHistory": True, "EnableSyncHistory": False},
+    }
+    (directory / "SyncClipboard.json").write_text(json.dumps(settings))
+
+
+@contextlib.contextmanager
+def product(root: Path, kind: str, command, extra):
+    env = {key: os.environ[key] for key in ("HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL")
+           if key in os.environ}
+    env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", DOTNET_CLI_TELEMETRY_OPTOUT="1",
+               **extra)
+    with (root / (kind + ".log")).open("wb") as log:
+        process = subprocess.Popen(["/usr/bin/sandbox-exec", "-f", str(root / "local.sb"), *command],
+                                   env=env, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL)
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+def desktop_binary(root: Path) -> Path:
+    contents = root / "EasyLink.app" / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    name = info["CFBundleExecutable"]
+    check(Path(name).name == name and name not in (".", ".."), "macOS bundle", "invalid executable")
+    return contents / "MacOS" / name
+
+
+def ensure_running(app, service):
+    for kind, process in (("desktop", app), ("service", service)):
+        code = process.poll()
+        check(code is None, kind, f"process exited with status {code}")
+
+
+def check_directions(probe: Probe, alpha: str, beta: str, control: str, app, service):
+    inbound = "Mac download · 剪贴板 · " + secrets.token_hex(12)
+    outbound = "Mac upload · 双向同步 · " + secrets.token_hex(12)
+    check(pasteboard() not in (inbound, outbound, control), "pasteboard", "unexpected initial contents")
+    probe.put_text(alpha, inbound)
+    deadline = time.monotonic() + 65
+    while True:
+        ensure_running(app, service)
+        actual = pasteboard()
+        check(actual != control, "download", "desktop received another account's clipboard")
+        if actual == inbound:
+            break
+        check(time.monotonic() < deadline, "download", "server text never reached the system pasteboard")
+        time.sleep(0.8)
+    probe.read_text(beta, control, "control scope after desktop download")
+    print("PASS: isolated server to signed macOS app to pbpaste; exact fresh UTF-8 text", flush=True)
+
+    # This random marker has never been PUT by the harness. Only pbcopy writes
+    # it; an independent HTTP GET must find it under the correct account.
+    probe.read_text(alpha, inbound, "before desktop upload")
+    pasteboard(outbound)
+    check(pasteboard() == outbound, "upload", "pbcopy did not set the expected text")
+    deadline = time.monotonic() + 50
+    while True:
+        ensure_running(app, service)
+        remote = probe.object("desktop upload", "GET", CLIPBOARD, auth=alpha)
+        if remote.get("type") == "Text" and remote.get("text") == outbound:
+            break
+        check(time.monotonic() < deadline, "upload", "pasteboard text never reached the service")
+        time.sleep(0.8)
+    probe.read_text(beta, control, "control scope after desktop upload")
+    ensure_running(app, service)
+    print("PASS: pbcopy to signed macOS app to isolated service; exact independent GET; control account unchanged",
+          flush=True)
+
+
+def run(root: Path) -> None:
+    passwords = tuple(secrets.token_hex(24) for _ in ACCOUNTS)
+    admins = tuple(basic(user, password) for user, password in zip(ACCOUNTS, passwords))
+    probe = Probe()
+    command = [str(root / "dotnet/dotnet"), str(root / "server/EasyLink.Server.dll"),
+               "--contentRoot", str(root / "data")]
+    with product(root, "server", command, server_environment(passwords)) as service:
+        probe.ready(admins[0], 30)
+        alpha, beta = (probe.issue(admin, "public macOS QA") for admin in admins)
+        check(alpha != beta, "setup", "duplicate account keys")
+        control = "Control " + secrets.token_hex(12)
+        probe.put_text(beta, control)
+        probe.put_text(alpha, "Starting " + secrets.token_hex(10))
+        print("PASS: published server running on loopback with two distinct disposable accounts", flush=True)
+        configure(root / "client", alpha)
+        pasteboard("Initial synthetic clipboard " + secrets.token_hex(10))
+        with product(root, "desktop", [str(desktop_binary(root))],
+                     {"EASYLINK_APPDATA_DIR": str(root / "client")}) as app:
+            time.sleep(7)
+            ensure_running(app, service)
+            print("PASS: launched the verified EasyLink.app executable in an isolated profile", flush=True)
+            check_directions(probe, alpha, beta, control, app, service)
+
+
+def diagnostics(root: Path) -> None:
+    # Only fixed categories are ever exported, never raw product logs, window
+    # titles, API keys, pasteboard data, screenshots or exception messages.
+    for label, path in [("server", root / "server.log"), ("desktop", root / "desktop.log")]:
+        if path.is_file():
+            data = path.read_bytes()[:500000].lower()
+            tags = ("dllnotfound", "sqlite", "unauthorized", "connection refused", "operation not permitted",
+                    "access denied", "coreclr", "unhandled exception", "bind", "sandbox-exec", "permission",
+                    "file not found", "badimageformat", "timeout", "icu", "not supported", "apphost")
+            print("INFO:", label, "log categories:", ", ".join(s for s in tags if s.encode() in data) or "none")
+
+
+if __name__ == "__main__":
+    if (len(sys.argv) != 2 or sys.platform != "darwin" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.getenv("GITHUB_ACTIONS") != "true"):
+        sys.exit("BLOCKED: only run on a disposable GitHub-hosted macOS machine")
+    folder = Path(sys.argv[1]).resolve()
+    try:
+        run(folder)
+    except Failure as exc:
+        print(f"FAIL: {exc.phase}: {exc.reason}", flush=True)
+        diagnostics(folder)
+        sys.exit(1)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print("FAIL: macOS test harness:", type(exc).__name__, flush=True)
+        diagnostics(folder)
+        sys.exit(1)
+    finally:
+        with contextlib.suppress(Exception):
+            pasteboard("")
