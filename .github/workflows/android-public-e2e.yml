@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   public-android:
-    name: Android runner provisioning and startup only
+    name: Published Android app downloads from isolated service
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -26,8 +26,8 @@ jobs:
       - name: Install emulator system libraries (temporary runner only)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -yq --no-install-recommends libpulse0 libxkbcommon-x11-0 libxcb-cursor0
+          sudo apt-get install -yq --no-install-recommends libpulse0 libxkbcommon-x11-0 libxcb-cursor0 socat
       - name: Check isolated hosted prerequisites
         run: bash qa/android_public_e2e/provision.sh
-      - name: First run startup only (no app-to-service assertion)
-        run: bash qa/android_release_smoke.sh startup
+      - name: Verify real app-to-service clipboard download
+        run: bash qa/android_public_e2e/run.sh
