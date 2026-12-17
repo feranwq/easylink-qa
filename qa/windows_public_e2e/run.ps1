@@ -7,7 +7,7 @@ $root = Join-Path $env:RUNNER_TEMP ('easyqa-' + [guid]::NewGuid().ToString('N'))
 $group = 'EasyLink public QA ' + [guid]::NewGuid().ToString('N')
 $restore = @()
 function Restrict-Product([string]$Path) {
-    $rule = New-NetFirewallRule -DisplayName $group -Group $group -Enabled True -Profile Any -Direction Outbound -Action Block -Program $Path -RemoteAddress '0.0.0.0-127.0.0.0','127.0.0.2-255.255.255.255','::/0'
+    $rule = New-NetFirewallRule -DisplayName $group -Group $group -Enabled True -Profile Any -Direction Outbound -Action Block -Program $Path -RemoteAddress '0.0.0.0/2','64.0.0.0/3','96.0.0.0/4','112.0.0.0/5','120.0.0.0/6','124.0.0.0/7','126.0.0.0/8','128.0.0.0/1','::/1','8000::/1'
     if (-not (Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule.Name -ErrorAction SilentlyContinue)) {
         throw 'BLOCKED: loopback-only product rule is not active'
     }
