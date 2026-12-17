@@ -45,15 +45,20 @@ def server_environment(passwords: tuple[str, ...]) -> dict[str, str]:
     return env
 
 
-def configure(directory: Path, bearer: str) -> None:
+def configure(directory: Path, bearer: str, identity: dict) -> None:
     # Only the disposable runner gets the public desktop application's user
     # settings. Auto-sync is intentional: no debug hooks or test-control API.
+    user = identity.get("userId")
+    check(user == ACCOUNTS[0], "account", "unexpected identity from the local usage endpoint")
+    channel = identity.get("channelId") or ""
     settings = {
         "Program": {"CheckUpdateOnStartUp": False, "AutoDownloadUpdate": False,
                     "HideWindowOnStartup": True, "Language": "en"},
-        "Account": {"AccountId": "1", "AccountType": "SyncClipboard"},
+        "Account": {"AccountId": "1", "AccountType": "SyncClipboard",
+                    "ScopeServerOrigin": ORIGIN, "ScopeUserId": user, "ScopeChannelId": channel},
         "SavedAccounts": {"SyncClipboard": {"1": {
             "RemoteURL": ORIGIN, "ApiKey": bearer.removeprefix("Bearer "), "Name": "QA",
+            "ResolvedUserId": user, "ResolvedChannelId": channel,
         }}},
         "SyncService": {"SyncSwitchOn": True, "PushSwitchOn": True, "PullSwitchOn": True,
                         "EnableUploadText": True, "IntervalTime": 2, "NotifyOnDownloaded": False},
@@ -103,7 +108,7 @@ def check_directions(probe: Probe, alpha: str, beta: str, control: str, app, ser
     outbound = "Mac upload · 双向同步 · " + secrets.token_hex(12)
     check(pasteboard() not in (inbound, outbound, control), "pasteboard", "unexpected initial contents")
     probe.put_text(alpha, inbound)
-    deadline = time.monotonic() + 65
+    deadline = time.monotonic() + 40
     while True:
         ensure_running(app, service)
         actual = pasteboard()
@@ -168,13 +173,16 @@ def run(root: Path) -> None:
         test = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(root / "local.sb"), "/usr/bin/nc",
                                "-z", "-w", "3", "127.0.0.1", "5033"], capture_output=True, timeout=8)
         check(test.returncode == 0, "network", "the restricted profile could not reach loopback")
-        configure(root / "client", alpha)
-        pasteboard("Initial synthetic clipboard " + secrets.token_hex(10))
+        identity = probe.object("resolve synthetic account", "GET", "/api/account/usage", auth=alpha)
+        configure(root / "client", alpha, identity)
+        initial = "Initial synthetic clipboard " + secrets.token_hex(10)
+        pasteboard(initial)
+        check(pasteboard() == initial, "pasteboard", "hosted pasteboard did not retain the initial test marker")
         with product(root, "desktop", [str(desktop_binary(root))],
                      {"EASYLINK_APPDATA_DIR": str(root / "client")}) as app:
             # Allow the desktop to finish first-launch database setup before
             # injecting a fresh value; the client ignores stale startup state.
-            time.sleep(18)
+            time.sleep(15)
             ensure_running(app, service)
             print("PASS: launched the verified EasyLink.app executable in an isolated profile", flush=True)
             check_directions(probe, alpha, beta, control, app, service)
@@ -203,7 +211,12 @@ def client_diagnostics(root: Path) -> None:
                       "socket", "connected", "disconnect", "localhost", "127.0.0.1", "denied", "clipboard",
                       "download", "upload", "sync", "auth", "identity", "exception", "fail", "permission",
                       "error", "unsupported", "empty", "cancelled", "unavailable", "network", "expired",
-                      "connection refused", "operation not permitted", "unauthorized", "disabled", "not found")
+                      "connection refused", "operation not permitted", "unauthorized", "disabled", "not found",
+                      "language", "command arg", "account", "start", "running", "stop", "config", "version",
+                      "appcore", "user", "macos", "mac os", "net", "proxy", "ready", "proxy", "certificate",
+                      "settings", "hotkey", "history", "service", "startup", "notification", "warning", "ui ",
+                      "server", "desktop", "connection", "failed", "unhandled", "resolve", "avalonia", "appkit")
+        print("INFO: application log size and line count:", len(data), len(data.splitlines()))
         print("INFO: app diagnostic categories:", ", ".join(s for s in categories if s.encode() in data) or "none")
 
 
