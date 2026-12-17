@@ -1,11 +1,13 @@
 name: Published Android E2E QA
 
 on:
+  workflow_dispatch:
   push:
-    branches: [qa/android-public-e2e]
+    branches: [qa/android-public-e2e, qa/public-client-e2e]
     paths:
       - '.github/workflows/android-public-e2e.yml'
       - 'qa/android_public_e2e/**'
+      - 'qa/service_probe.py'
 
 permissions:
   contents: read
@@ -16,7 +18,7 @@ concurrency:
 
 jobs:
   public-android:
-    name: Published Android app downloads from isolated service
+    name: Published Android client and isolated service via clipboard and file picker
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -29,5 +31,5 @@ jobs:
           sudo apt-get install -yq --no-install-recommends libpulse0 libxkbcommon-x11-0 libxcb-cursor0 socat
       - name: Check isolated hosted prerequisites
         run: bash qa/android_public_e2e/provision.sh
-      - name: Verify real app-to-service clipboard download
+      - name: Verify Android upload, download, attachment integrity and account boundaries
         run: bash qa/android_public_e2e/run.sh

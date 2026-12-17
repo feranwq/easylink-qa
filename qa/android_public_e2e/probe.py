@@ -1,4 +1,4 @@
-"""Drive the released Android app's real clipboard/download UI; print only fixed evidence."""
+"""Drive the released Android app's real clipboard and attachment UI; print only fixed evidence."""
 from __future__ import annotations
 
 import re
@@ -6,10 +6,11 @@ import secrets
 import subprocess
 import sys
 import time
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from qa.service_probe import ACCOUNTS, Failure as ServerFailure, Probe, basic
+from qa.service_probe import ACCOUNTS, CLIPBOARD, Failure as ServerFailure, Probe, basic, sha256
 
 
 APP = "cn.ppps.forwarder.easylink"
@@ -144,6 +145,98 @@ class Device:
         print("PUBLIC UI LABELS:", ", ".join(labels), flush=True)
 
 
+def copy_synthetic_text(device: Device) -> str:
+    # AOSP's stock editor provides copy + paste without a helper APK, root
+    # clipboard service or permission changes. Never select an API-key field.
+    marker = "AndroidQA" + secrets.token_hex(8)
+    device.fill("et_alias", marker)
+    device.shell("input", "keycombination", "113", "29")  # Ctrl+A
+    device.shell("input", "keyevent", "278")  # KEYCODE_COPY
+    time.sleep(0.4)
+    device.shell("input", "keycombination", "113", "29")
+    device.shell("input", "keyevent", "67")
+    device.shell("input", "keyevent", "279")  # KEYCODE_PASTE
+    pasted = device.ui(ids=("et_alias",), timeout=10)
+    if pasted.attrib.get("text") != marker:
+        raise TestFailure("Synthetic clipboard marker was not pasted back by the stock editor")
+    # Remove the marker from the submitted form. Only Upload Clipboard will
+    # be able to send it to the server, not the account setup itself.
+    device.fill("et_alias", "Public-QA")
+    if device.ui(ids=("et_alias",), timeout=10).attrib.get("text") != "Public-QA":
+        raise TestFailure("Synthetic marker not cleared from account form")
+    return marker
+
+
+def verify_text_upload(device: Device, server: Probe, active: str, decoy: str,
+                       marker: str, other: str) -> None:
+    before = "Server sentinel " + secrets.token_hex(10)
+    server.put_text(active, before)
+    server.read_text(active, before, "before Android upload")
+    device.tap(device.ui(ids=("btn_upload_clipboard",), timeout=20, scroll=True))
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        profile = server.object("read Android upload", "GET", CLIPBOARD, auth=active)
+        if profile.get("type") == "Text" and profile.get("text") == marker:
+            server.read_text(decoy, other, "control scope after Android text upload")
+            print("PASS: Android Upload Clipboard sent a fresh OS clipboard marker; independent GET matched; control unchanged",
+                  flush=True)
+            return
+        time.sleep(0.6)
+    raise TestFailure("Android upload was not observed in the active account")
+
+
+def verify_file_upload(device: Device, server: Probe, active: str, decoy: str, other: str) -> None:
+    # A synthetic file in this one new emulator. Only EasyLink and the Android
+    # picker see this payload before it appears in a service GET.
+    name = "qa" + secrets.token_hex(4) + ".txt"
+    payload = (("Public EasyLink Android file " + secrets.token_hex(20) + " · 文件\n") * 128).encode()
+    remote = "/sdcard/Download/" + name
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / name
+        path.write_bytes(payload)
+        device.call("push", str(path), remote)
+    device.shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d",
+                 "file://" + remote)
+    device.tap(device.ui(ids=("btn_upload_file",), timeout=20, scroll=True))
+    deadline = time.monotonic() + 36
+    drawer_opened = False
+    downloads_tapped = False
+    while time.monotonic() < deadline:
+        nodes = [n for n in device.refresh() if n.attrib.get("package", "").endswith(".documentsui")]
+        match = next(device.named(nodes, labels=(name,)), None)
+        if match is not None:
+            device.tap(match)
+            break
+        drawer = next(device.named(nodes, labels=("Show roots", "Open navigation drawer")), None)
+        downloads = next(device.named(nodes, labels=("Downloads", "下载")), None)
+        if drawer is not None and not drawer_opened:
+            device.tap(drawer)
+            drawer_opened = True
+        elif downloads is not None and drawer_opened and not downloads_tapped:
+            device.tap(downloads)
+            downloads_tapped = True
+        time.sleep(0.5)
+    else:
+        raise TestFailure("Android system file picker did not show the synthetic file")
+    deadline = time.monotonic() + 55
+    while time.monotonic() < deadline:
+        profile = server.object("published Android file profile", "GET", CLIPBOARD, auth=active)
+        if profile.get("type") == "File":
+            if profile.get("dataName") != name:
+                raise TestFailure("Android did not preserve the selected file name")
+            route = "/file/" + name
+            content = server.response("read uploaded file", "GET", route, auth=active)
+            if len(content) != len(payload) or sha256(content) != sha256(payload):
+                raise TestFailure("Android file bytes did not match the device fixture")
+            server.response("deny cross-account attachment", "GET", route, auth=decoy, status=(404,))
+            server.read_text(decoy, other, "control scope after Android file upload")
+            print("PASS: Android system picker to EasyLink file upload; file size and SHA-256 matched; control got 404",
+                  flush=True)
+            return
+        time.sleep(0.8)
+    raise TestFailure("No Android file profile reached the server")
+
+
 def run(device: Device, password_file: Path) -> int:
     phase = "isolated service readiness"
     server = Probe()
@@ -165,8 +258,10 @@ def run(device: Device, password_file: Path) -> int:
         phase = "configure the real Android client account"
         device.fill("et_api_key", active.removeprefix("Bearer "))
         device.hide_ime()
-        device.fill("et_alias", "Public-QA")
+        phase = "prepare a fresh device clipboard value"
+        outbound = copy_synthetic_text(device)
         device.hide_ime()
+        phase = "save the disposable account"
         device.fill("et_server_address", API_URL, fill_scroll=True)
         device.hide_ime()
         device.tap(device.ui(ids=("btn_save",), labels=("Confirm", "确认"), scroll=True))
@@ -181,6 +276,9 @@ def run(device: Device, password_file: Path) -> int:
         if any(n.attrib.get("text") in (expected, other) for n in device.refresh()):
             raise TestFailure("Fresh fixture appeared before seeding the server")
         server.put_text(decoy, other)
+        phase = "upload through the Android clipboard button"
+        verify_text_upload(device, server, active, decoy, outbound, other)
+        phase = "seed the independent Android download"
         server.put_text(active, expected)
         server.read_text(active, expected, "active account seed readback")
         server.read_text(decoy, other, "decoy account seed readback")
@@ -197,9 +295,13 @@ def run(device: Device, password_file: Path) -> int:
                 raise TestFailure("Real Android displayed the other account's text")
             if expected in previews:
                 print("PASS: published Android client downloaded exactly the isolated server UTF-8 clipboard fixture", flush=True)
-                return 0
+                break
             time.sleep(0.5)
-        raise TestFailure("Expected server fixture never appeared in the Android clipboard preview")
+        else:
+            raise TestFailure("Expected server fixture never appeared in the Android clipboard preview")
+        phase = "upload a new attachment using the Android document picker"
+        verify_file_upload(device, server, active, decoy, other)
+        return 0
     except ServerFailure as exc:
         print(f"FAIL: {phase}; service check {exc.phase}: {exc.reason}", flush=True)
     except TestFailure as exc:

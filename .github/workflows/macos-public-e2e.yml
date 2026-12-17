@@ -18,8 +18,12 @@ concurrency:
 
 jobs:
   public-macos:
-    name: Published macOS app and isolated service via system clipboard
-    runs-on: macos-15
+    name: Published macOS app (${{ matrix.runner }}) and isolated service via system clipboard
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

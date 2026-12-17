@@ -26,6 +26,7 @@ def pasteboard(text: str | None = None) -> str:
 
 def server_environment(passwords: tuple[str, ...]) -> dict[str, str]:
     env = {
+        "DOTNET_ReadyToRun": "0",
         "ASPNETCORE_URLS": ORIGIN,
         "Kestrel__Endpoints__http__Url": ORIGIN,
         "AppSettings__Database__Provider": "sqlite",
@@ -184,6 +185,9 @@ def diagnostics(root: Path) -> None:
             # the HTTP endpoint. Match standard managed exception identifiers.
             classes = set(re.findall(rb"\bSystem\.(?:[A-Za-z]+\.)*([A-Za-z]{3,48}Exception)\b", raw))
             print("INFO:", label, "managed error types:", ", ".join(sorted(t.decode() for t in classes)) or "none")
+            for library in ("easylink.server.core", "easylink.server", "easylink.shared", "libe_sqlite3"):
+                if library.encode() in data:
+                    print("INFO:", label, "recognized assembly:", library)
             tags = ("dllnotfound", "sqlite", "unauthorized", "connection refused", "operation not permitted",
                     "access denied", "coreclr", "unhandled exception", "bind", "sandbox-exec", "permission",
                     "file not found", "badimageformat", "timeout", "icu", "not supported", "apphost",

@@ -1,10 +1,18 @@
 #!/bin/bash
-# Only standard, disposable, Apple Silicon GitHub machines. Never touch a user's clipboard.
+# Only standard, disposable, macOS GitHub machines. Never touch a user's clipboard.
 set -euo pipefail
 umask 077
 if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
-      "$(uname -s)" != Darwin || "$(uname -m)" != arm64 || ! -x /usr/bin/sandbox-exec ]]; then
-    echo 'BLOCKED: a disposable macOS arm64 hosted runner with sandbox-exec is required' >&2
+      "$(uname -s)" != Darwin || "$(uname -m)" != arm64 && "$(uname -m)" != x86_64 || ! -x /usr/bin/sandbox-exec ]]; then
+    echo 'BLOCKED: a disposable macOS hosted runner with sandbox-exec is required' >&2
+    exit 2
+fi
+# The public service assemblies target x64. Use only translation already
+# provisioned on the hosted arm64 image; never install Rosetta or accept terms.
+if [[ "$(uname -m)" == arm64 ]] &&
+   [[ ! -d /Library/Apple/usr/libexec/oah && ! -f /Library/Apple/usr/lib/libRosetta.dylib ]] &&
+   ! pkgutil --pkg-info com.apple.pkg.RosettaUpdateAuto >/dev/null 2>&1; then
+    echo 'BLOCKED: hosted arm64 machine does not have pre-provisioned x64 translation' >&2
     exit 2
 fi
 cd -- "$(dirname -- "$0")/../.."
@@ -29,7 +37,7 @@ hdiutil detach "$mount" -quiet
 mounted=false
 codesign --verify --deep --strict "$scratch/EasyLink.app"
 spctl --assess --type execute "$scratch/EasyLink.app"
-echo 'PASS: SHA-256 pinned macOS arm64 EasyLink v1.0.25 DMG; app signature verified'
+echo "PASS: SHA-256 pinned macOS $(uname -m) EasyLink v1.0.25 DMG; app signature and Gatekeeper verified"
 
 # Only the product processes are sandboxed. IPC for the GUI and native pasteboard
 # stays available. Neither app nor service can initiate non-loopback IP traffic.
