@@ -179,7 +179,10 @@ def run(root: Path) -> None:
         pasteboard(initial)
         check(pasteboard() == initial, "pasteboard", "hosted pasteboard did not retain the initial test marker")
         with product(root, "desktop", [str(desktop_binary(root))],
-                     {"EASYLINK_APPDATA_DIR": str(root / "client")}) as app:
+                     {"EASYLINK_APPDATA_DIR": str(root / "client"),
+                      # Keep .NET's dual-mode sockets on the same IPv4 loopback
+                      # path as Kestrel and the sandbox preflight, not ::ffff:.
+                      "DOTNET_SYSTEM_NET_DISABLEIPV6": "1"}) as app:
             # Allow the desktop to finish first-launch database setup before
             # injecting a fresh value; the client ignores stale startup state.
             time.sleep(15)
@@ -212,6 +215,7 @@ def client_diagnostics(root: Path) -> None:
                       "download", "upload", "sync", "auth", "identity", "exception", "fail", "permission",
                       "error", "unsupported", "empty", "cancelled", "unavailable", "network", "expired",
                       "connection refused", "operation not permitted", "unauthorized", "disabled", "not found",
+                      "permission denied", "address family", "socketexception", "network is unreachable", "ipv6",
                       "language", "command arg", "account", "start", "running", "stop", "config", "version",
                       "appcore", "user", "macos", "mac os", "net", "proxy", "ready", "proxy", "certificate",
                       "settings", "hotkey", "history", "service", "startup", "notification", "warning", "ui ",

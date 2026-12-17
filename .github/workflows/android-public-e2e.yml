@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   public-android:
-    name: Published Android client and isolated service via clipboard and file picker
+    name: Published Android client and isolated service via clipboard and file sharing
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

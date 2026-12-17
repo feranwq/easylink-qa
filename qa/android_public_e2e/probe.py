@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import json
 import secrets
 import subprocess
 import sys
@@ -203,10 +204,11 @@ def verify_text_upload(device: Device, server: Probe, active: str, decoy: str,
 
 
 def verify_file_upload(device: Device, server: Probe, active: str, decoy: str, other: str) -> None:
-    # A synthetic file in this one new emulator. Only EasyLink and the Android
-    # picker see this payload before it appears in a service GET.
-    name = "qa" + secrets.token_hex(4) + ".txt"
-    payload = (("Public EasyLink Android file " + secrets.token_hex(20) + " · 文件\n") * 128).encode()
+    # v1.0.25 exports a share target for application/* but not a visible
+    # file-picker button on every screen. Use a normal, read-only file share.
+    name = "qa" + secrets.token_hex(4) + ".json"
+    payload = json.dumps({"qa": secrets.token_hex(4096), "label": "测试文件"},
+                         ensure_ascii=False).encode()
     remote = "/sdcard/Download/" + name
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / name
@@ -214,27 +216,23 @@ def verify_file_upload(device: Device, server: Probe, active: str, decoy: str, o
         device.call("push", str(path), remote)
     device.shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d",
                  "file://" + remote)
-    device.tap(device.ui(ids=("btn_upload_file",), timeout=20, scroll=True))
-    deadline = time.monotonic() + 36
-    drawer_opened = False
-    downloads_tapped = False
+    deadline = time.monotonic() + 30
+    media = "content://media/external/file"
     while time.monotonic() < deadline:
-        nodes = [n for n in device.refresh() if n.attrib.get("package", "").endswith(".documentsui")]
-        match = next(device.named(nodes, labels=(name,)), None)
-        if match is not None:
-            device.tap(match)
+        listing = device.call("shell", "content", "query", "--uri", media, "--projection", "_id:_display_name")
+        row = re.search(rb"\b_id=(\d+), _display_name=" + re.escape(name.encode()) + rb"(?:\s|$)", listing)
+        if row:
+            uri = media + "/" + row.group(1).decode()
             break
-        drawer = next(device.named(nodes, labels=("Show roots", "Open navigation drawer")), None)
-        downloads = next(device.named(nodes, labels=("Downloads", "下载")), None)
-        if drawer is not None and not drawer_opened:
-            device.tap(drawer)
-            drawer_opened = True
-        elif downloads is not None and drawer_opened and not downloads_tapped:
-            device.tap(downloads)
-            downloads_tapped = True
-        time.sleep(0.5)
+        time.sleep(0.8)
     else:
-        raise TestFailure("Android system file picker did not show the synthetic file")
+        raise TestFailure("AOSP MediaStore did not index the disposable JSON file")
+    result = device.call("shell", "am", "start", "-W", "-a", "android.intent.action.SEND",
+                         "-t", "application/json", "-d", uri, "--eu", "android.intent.extra.STREAM", uri,
+                         "--grant-read-uri-permission", "-p", APP, timeout=30)
+    if b"Status: ok" not in result or APP.encode() not in result:
+        raise TestFailure("Android did not route the file to the EasyLink share target")
+    print("PASS: Android delivered the read-only MediaStore URI to the released app's share target", flush=True)
     deadline = time.monotonic() + 55
     while time.monotonic() < deadline:
         profile = server.object("published Android file profile", "GET", CLIPBOARD, auth=active)
@@ -247,7 +245,7 @@ def verify_file_upload(device: Device, server: Probe, active: str, decoy: str, o
                 raise TestFailure("Android file bytes did not match the device fixture")
             server.response("deny cross-account attachment", "GET", route, auth=decoy, status=(404,))
             server.read_text(decoy, other, "control scope after Android file upload")
-            print("PASS: Android system picker to EasyLink file upload; file size and SHA-256 matched; control got 404",
+            print("PASS: Android share to EasyLink file upload; file size and SHA-256 matched; control got 404",
                   flush=True)
             return
         time.sleep(0.8)
@@ -343,7 +341,7 @@ def run(device: Device, password_file: Path) -> int:
             time.sleep(0.5)
         else:
             raise TestFailure("Expected server fixture never appeared in the Android clipboard preview")
-        phase = "upload a new attachment using the Android document picker"
+        phase = "upload via the Android share target"
         verify_file_upload(device, server, active, decoy, other)
         return 0
     except ServerFailure as exc:

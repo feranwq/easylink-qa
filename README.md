@@ -18,9 +18,27 @@ The probe runs beside the published [standalone 2026.12.11 service image](https:
 
 The self-tests check the probe against a simulated HTTP service; they are not evidence that the released image passed. The service lane does not run the 2.0 source branch, real push delivery or client UI, or the production Compose/Nginx TLS topology.
 
-## Android and 2.0 boundaries
+## Public client E2E workflows
 
-The Android integrity job verifies the published [v1.0.25 APK](https://github.com/feranwq/easylink-releases/releases/tag/v1.0.25) against its pinned SHA-256, APK signature, package/version, launcher, and x86_64 native ABI. It deliberately does not run a device. `bash qa/android_release_smoke.sh startup` is a separately gated installation/launcher check for a GitHub-hosted runner with pre-provisioned KVM, emulator and Android 35 AOSP x86_64 image. The workflow does not enable this option or accept SDK licenses. Startup is not a Google Play or 2.0 result. Actual Android-to-service E2E needs an authorized, immutable test APK and device test that performs a real app operation against the isolated service. Ordinary and Google Play builds require separate clean emulators. Do not upload an unpublished APK, app bundle, signing file, screenshot, or client logs to public Actions. Keep private 2.0 branch, simulator/device artifacts, and product debugging in the private repositories unless their owner specifically designates these inputs as public.
+These workflows use **published v1.0.25 clients**, not private development builds. A change to the relevant job or probe on `qa/public-client-e2e` starts that job. The separate manual **EasyLink public QA** workflow above still runs a service smoke and an APK integrity check only. To inspect evidence, open **Actions**, select the desired workflow and commit, then check that its client steps actually ran. A queued job, successful checksum, successful launch or harness unit test alone is not an E2E pass.
+
+### Published macOS desktop E2E QA
+
+The Mac jobs select the native [Apple Silicon and Intel disk images](https://github.com/feranwq/easylink-releases/releases/tag/v1.0.25) by runner architecture, verify each download's pinned digest, code signature and Gatekeeper assessment, then launch the actual app in a temporary profile on a GitHub-hosted Mac. No UI automation permissions, debug-control endpoint, account on the live service or personal clipboard are needed.
+
+- The server is the published .NET binary from the same three verified application layers of the pinned image. Its x64 assemblies run under the pinned **macOS x64** ASP.NET runtime with the matching SQLite native package. Apple Silicon requires translation already provisioned on the runner. No Linux native libraries, runtime patching or license acceptance. This is not a Docker runtime test on macOS.
+- The app and service run with outbound IP connections restricted to the loopback service. Two synthetic accounts get different keys. The test provisions the app settings directly, not through a login UI.
+- A new UTF-8 value sent to the service must appear in the native pasteboard via `pbpaste`. A different fresh marker written **only** through `pbcopy` must appear in a separate authenticated service GET. The control account must remain unchanged after each direction.
+
+### Published Android E2E QA
+
+A new AOSP 35 x86_64 emulator runs the public [Android release APK](https://github.com/feranwq/easylink-releases/releases/tag/v1.0.25) after digest and APK signature verification. The emulator and server are in separate loopback-only Linux networks connected by a private socket. Installation requires KVM and a runner with the required SDK license already provisioned; the job supplies no license responses.
+
+1. Configure the app through its visible account form. Copy a random text fixture in a stock Android editor and remove the fixture from the submitted form. Tap **Upload Clipboard** and verify the independent server response.
+2. Seed a different UTF-8 value remotely. Tap **Download Clipboard** and require the exact text in the app preview.
+3. Put an unrelated synthetic file in the emulator's Downloads. Share a read-only MediaStore URI to the app's public Android share target. Check the file name, size and SHA-256 through the service, a 404 for the other account, and the other account's original text.
+
+Each client job owns **its own** isolated service. They do not prove direct Mac-to-Android transfer, a real-device or Google Play install, a 1.x upgrade/rollback, desktop hotkeys or tray behavior, Windows/iOS support, or 2.0 acceptance. Do not release, merge, or promote any product based on these jobs alone.
 
 ## Safety boundaries
 
