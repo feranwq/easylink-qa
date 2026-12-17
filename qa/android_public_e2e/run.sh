@@ -153,6 +153,8 @@ if adbq shell pm path "$app_id" | grep -q '^package:'; then
     echo 'FAIL: package exists before installation on the clean emulator' >&2
     exit 1
 fi
+adbq shell input keyevent 3 >/dev/null
+guest python3 -B -m qa.android_public_e2e.probe "$sdk/platform-tools/adb" "$serial" --before-install
 if ! adbq install "$scratch/app.apk" >"$scratch/install.log" 2>&1 || ! grep -Fxq Success "$scratch/install.log"; then
     echo 'FAIL: published APK did not install' >&2
     exit 1

@@ -95,6 +95,23 @@ class Device:
             if match is not None:
                 return match
             if clean_launch and nodes:
+                waiting = next(self.named(nodes, ids=("aerr_wait",)), None)
+                if waiting is not None:
+                    # Never dismiss or retry through a real product ANR. Only
+                    # recognized Android system components can be asked to wait.
+                    title = next((n.attrib.get("text", "").casefold() for n in nodes
+                                  if n.attrib.get("resource-id") == "android:id/alertTitle"), "")
+                    if "easylink" in title or not any(label in title for label in
+                                                     ("system ui", "android system", "launcher", "system process",
+                                                      "process system", "系统界面", "系统进程")):
+                        raise TestFailure("Unrecognized or product ANR blocked the app")
+                    if attempts >= 2:
+                        raise TestFailure("Repeated Android system ANR during launch")
+                    self.tap(waiting)
+                    attempts += 1
+                    print("INFO: waited for busy AOSP system component, not the app", flush=True)
+                    time.sleep(2)
+                    continue
                 packages = {n.attrib.get("package", "") for n in nodes}
                 if "com.android.settings" in packages and APP not in packages and settings_backs < 4:
                     # The clipboard test does not need SMS, overlay, notification listener, or battery privileges.
@@ -237,6 +254,33 @@ def verify_file_upload(device: Device, server: Probe, active: str, decoy: str, o
     raise TestFailure("No Android file profile reached the server")
 
 
+def wait_for_launcher(device: Device) -> int:
+    # sys.boot_completed may precede a responsive launcher by several seconds.
+    # Exercise the accessibility tree twice before installing any product.
+    deadline = time.monotonic() + 85
+    ready = 0
+    anr_waits = 0
+    while time.monotonic() < deadline:
+        nodes = device.refresh()
+        alert = next(device.named(nodes, ids=("aerr_wait",)), None)
+        if alert is not None and anr_waits < 2:
+            device.tap(alert)
+            anr_waits += 1
+            print("INFO: waited for pre-install AOSP startup", flush=True)
+            ready = 0
+        elif alert is None and any("launcher" in n.attrib.get("package", "").lower() for n in nodes):
+            ready += 1
+            if ready >= 2:
+                print("PASS: disposable AOSP launcher responsive before APK installation", flush=True)
+                return 0
+        else:
+            ready = 0
+        time.sleep(2)
+    device.safe_snapshot()
+    print("FAIL: pre-install Android launcher was not responsive", flush=True)
+    return 1
+
+
 def run(device: Device, password_file: Path) -> int:
     phase = "isolated service readiness"
     server = Probe()
@@ -316,4 +360,7 @@ if __name__ == "__main__":
     if len(sys.argv) != 4 or sys.argv[2] != "emulator-5554":
         print("FAIL: invalid Android lab invocation", file=sys.stderr)
         sys.exit(2)
-    sys.exit(run(Device(sys.argv[1], sys.argv[2]), Path(sys.argv[3])))
+    device = Device(sys.argv[1], sys.argv[2])
+    if sys.argv[3] == "--before-install":
+        sys.exit(wait_for_launcher(device))
+    sys.exit(run(device, Path(sys.argv[3])))
