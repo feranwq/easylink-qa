@@ -1,0 +1,29 @@
+name: Published Android E2E QA
+
+on:
+  push:
+    branches: [qa/android-public-e2e]
+    paths:
+      - '.github/workflows/android-public-e2e.yml'
+      - 'qa/android_public_e2e/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: published-android-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-android:
+    name: Android runner provisioning and startup only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check isolated hosted prerequisites
+        run: bash qa/android_public_e2e/provision.sh
+      - name: First run startup only (no app-to-service assertion)
+        run: bash qa/android_release_smoke.sh startup
