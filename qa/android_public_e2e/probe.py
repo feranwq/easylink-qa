@@ -23,6 +23,8 @@ SAFE_LABELS = {
     "EasyLink", "Add API Key", "添加 API Key", "API Key Alias", "Server Address",
     "Download Clipboard", "下载剪贴板", "Clipboard Preview", "剪贴板预览", "Settings",
     "Dismiss", "Not now", "Cancel", "取消", "Don't allow", "Use this API Key",
+    "Notification access", "Allow notification access", "Allow restricted settings", "App info",
+    "Display over other apps", "Allow display over other apps", "Skip", "跳过", "No thanks", "以后再说",
 }
 
 
@@ -85,19 +87,29 @@ class Device:
     def ui(self, ids=(), labels=(), *, timeout=20, scroll=False, clean_launch=False):
         cutoff = time.monotonic() + timeout
         attempts = 0
+        settings_backs = 0
         while time.monotonic() < cutoff:
             nodes = self.refresh()
             match = next(self.named(nodes, ids, labels), None)
             if match is not None:
                 return match
             if clean_launch and nodes:
+                packages = {n.attrib.get("package", "") for n in nodes}
+                if "com.android.settings" in packages and APP not in packages and settings_backs < 4:
+                    # The clipboard test does not need SMS, overlay, notification listener, or battery privileges.
+                    self.shell("input", "keyevent", "4")
+                    settings_backs += 1
+                    print("INFO: returned from Android Settings without changing permissions", flush=True)
+                    time.sleep(0.8)
+                    continue
                 notice = next(self.named(nodes,
                     ("permission_deny_button", "permission_deny_and_dont_ask_again_button"),
-                    ("Agree", "同意", "Not now", "Don't allow")), None)
+                    ("Agree", "同意", "Not now", "Don't allow", "Skip", "跳过", "No thanks", "以后再说")), None)
                 if notice is not None:
                     self.tap(notice)
                     continue
-                entry = next(self.named(nodes, labels=("EasyLink",)), None)
+                app_nodes = [n for n in nodes if n.attrib.get("package") == APP]
+                entry = next(self.named(app_nodes, labels=("EasyLink",)), None)
                 if entry is not None and not any(n.attrib.get("resource-id","").endswith("/tv_easylink_header") for n in nodes):
                     self.tap(entry)
                     continue
@@ -148,7 +160,7 @@ def run(device: Device, password_file: Path) -> int:
 
         phase = "open EasyLink account setup"
         add = device.ui(ids=("btn_add_api_key_inline",), labels=("Add API Key", "添加 API Key"),
-                        timeout=50, clean_launch=True)
+                        timeout=70, clean_launch=True)
         device.tap(add)
         phase = "configure the real Android client account"
         device.fill("et_api_key", active.removeprefix("Bearer "))
