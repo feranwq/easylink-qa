@@ -37,6 +37,7 @@ def server_environment(passwords: tuple[str, ...]) -> dict[str, str]:
         "AppSettings__NativeNotification__Enabled": "false",
         "AppSettings__NativeNotification__Apns__Enabled": "false",
         "Logging__LogLevel__Default": "Warning",
+        "Logging__LogLevel__Microsoft.AspNetCore.Hosting.Diagnostics": "Information",
     }
     for n, (user, password) in enumerate(zip(ACCOUNTS, passwords)):
         for key, value in (("UserId", user), ("UserName", user), ("Password", password)):
@@ -49,7 +50,7 @@ def configure(directory: Path, bearer: str) -> None:
     # settings. Auto-sync is intentional: no debug hooks or test-control API.
     settings = {
         "Program": {"CheckUpdateOnStartUp": False, "AutoDownloadUpdate": False,
-                    "HideWindowOnStartup": False},
+                    "HideWindowOnStartup": True, "Language": "en"},
         "Account": {"AccountId": "1", "AccountType": "SyncClipboard"},
         "SavedAccounts": {"SyncClipboard": {"1": {
             "RemoteURL": ORIGIN, "ApiKey": bearer.removeprefix("Bearer "), "Name": "QA",
@@ -164,23 +165,63 @@ def run(root: Path) -> None:
         probe.put_text(beta, control)
         probe.put_text(alpha, "Starting " + secrets.token_hex(10))
         print("PASS: published server running on loopback with two distinct disposable accounts", flush=True)
+        test = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(root / "local.sb"), "/usr/bin/nc",
+                               "-z", "-w", "3", "127.0.0.1", "5033"], capture_output=True, timeout=8)
+        check(test.returncode == 0, "network", "the restricted profile could not reach loopback")
         configure(root / "client", alpha)
         pasteboard("Initial synthetic clipboard " + secrets.token_hex(10))
         with product(root, "desktop", [str(desktop_binary(root))],
                      {"EASYLINK_APPDATA_DIR": str(root / "client")}) as app:
-            time.sleep(7)
+            # Allow the desktop to finish first-launch database setup before
+            # injecting a fresh value; the client ignores stale startup state.
+            time.sleep(18)
             ensure_running(app, service)
             print("PASS: launched the verified EasyLink.app executable in an isolated profile", flush=True)
             check_directions(probe, alpha, beta, control, app, service)
 
 
+def client_diagnostics(root: Path) -> None:
+    # Only fixed state labels and counts are logged. Investigate launch vs.
+    # authentication vs. notification delivery without disclosing the fixtures.
+    path = root / "client/SyncClipboard.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8-sig"))
+        flags = settings.get("SyncService") or {}
+        print("INFO: desktop sync flags (master, pull, push):",
+              [flags.get(name) is True for name in ("SyncSwitchOn", "PullSwitchOn", "PushSwitchOn")])
+        user = (settings.get("SavedAccounts") or {}).get("SyncClipboard", {}).get("1", {})
+        print("INFO: disposable account settings (loopback, key, resolved identity):",
+              user.get("RemoteURL", "").rstrip("/") == ORIGIN,
+              bool(user.get("ApiKey")), bool(user.get("ResolvedUserId")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        print("INFO: application configuration not available")
+    logs = [f for f in (root / "client/log").rglob("*") if f.is_file() and not f.is_symlink()]
+    print("INFO: app profile opened:", (root / "client/data").is_dir(), "log count:", len(logs))
+    for path in logs[:3]:
+        data = path.read_bytes()[:500000].lower()
+        categories = ("invalid", "http", "401", "403", "404", "500", "authorization", "signalr", "timeout",
+                      "socket", "connected", "disconnect", "localhost", "127.0.0.1", "denied", "clipboard",
+                      "download", "upload", "sync", "auth", "identity", "exception", "fail", "permission",
+                      "error", "unsupported", "empty", "cancelled", "unavailable", "network", "expired",
+                      "connection refused", "operation not permitted", "unauthorized", "disabled", "not found")
+        print("INFO: app diagnostic categories:", ", ".join(s for s in categories if s.encode() in data) or "none")
+
+
 def diagnostics(root: Path) -> None:
+    client_diagnostics(root)
     # Only fixed categories are ever exported, never raw product logs, window
     # titles, API keys, pasteboard data, screenshots or exception messages.
     for label, path in [("server", root / "server.log"), ("desktop", root / "desktop.log")]:
         if path.is_file():
             raw = path.read_bytes()[:500000]
             data = raw.lower()
+            if label == "server":
+                for endpoint in ("syncclipboard.json", "/api/account/usage", "negotiate", "/api/version"):
+                    for verb in ("get", "post", "put"):
+                        count = sum(1 for line in data.splitlines() if b"request starting" in line
+                                    and endpoint.encode() in line and (" " + verb + " ").encode() in line)
+                        if count:
+                            print("INFO: observed", count, verb, endpoint)
             # Types only, not error messages: a hard startup crash may precede
             # the HTTP endpoint. Match standard managed exception identifiers.
             classes = set(re.findall(rb"\bSystem\.(?:[A-Za-z]+\.)*([A-Za-z]{3,48}Exception)\b", raw))
