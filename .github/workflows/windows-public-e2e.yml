@@ -1,0 +1,25 @@
+name: Published Windows desktop E2E QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/windows-public-e2e]
+    paths:
+      - '.github/workflows/windows-public-e2e.yml'
+      - 'qa/windows_public_e2e/**'
+permissions:
+  contents: read
+concurrency:
+  group: published-windows-e2e-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-x64:
+    name: Published Windows x64 app and isolated service via system clipboard
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Run released Windows x64 app and verify both clipboard directions
+        shell: powershell
+        run: .\qa\windows_public_e2e\run.ps1
