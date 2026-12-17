@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import plistlib
+import re
 import secrets
 import subprocess
 import sys
@@ -67,7 +68,7 @@ def product(root: Path, kind: str, command, extra):
                **extra)
     with (root / (kind + ".log")).open("wb") as log:
         process = subprocess.Popen(["/usr/bin/sandbox-exec", "-f", str(root / "local.sb"), *command],
-                                   env=env, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                                   env=env, cwd=root / "data" if kind == "server" else root, stdout=log, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL)
         try:
             yield process
@@ -137,8 +138,25 @@ def run(root: Path) -> None:
     probe = Probe()
     command = [str(root / "dotnet/dotnet"), str(root / "server/EasyLink.Server.dll"),
                "--contentRoot", str(root / "data")]
+    # Do not inherit any container-specific data path or default bootstrap user.
+    (root / "data/appsettings.json").write_text(json.dumps({
+        "Kestrel": {"Endpoints": {"http": {"Url": ORIGIN}}},
+        "AppSettings": {
+            "Database": {"Provider": "sqlite", "SqlitePath": str(root / "data/local.db")},
+            "ObjectStorage": {"Enabled": False}, "NativeNotification": {"Enabled": False},
+            "ApiKeyAuth": {"Enabled": True},
+        },
+    }))
     with product(root, "server", command, server_environment(passwords)) as service:
-        probe.ready(admins[0], 30)
+        for _ in range(30):
+            check(service.poll() is None, "startup", f"server exited with {service.returncode}")
+            try:
+                probe.ready(admins[0], 0.7)
+                break
+            except Failure:
+                continue
+        else:
+            raise Failure("startup", "server never became ready")
         alpha, beta = (probe.issue(admin, "public macOS QA") for admin in admins)
         check(alpha != beta, "setup", "duplicate account keys")
         control = "Control " + secrets.token_hex(12)
@@ -160,10 +178,19 @@ def diagnostics(root: Path) -> None:
     # titles, API keys, pasteboard data, screenshots or exception messages.
     for label, path in [("server", root / "server.log"), ("desktop", root / "desktop.log")]:
         if path.is_file():
-            data = path.read_bytes()[:500000].lower()
+            raw = path.read_bytes()[:500000]
+            data = raw.lower()
+            # Types only, not error messages: a hard startup crash may precede
+            # the HTTP endpoint. Match standard managed exception identifiers.
+            classes = set(re.findall(rb"\bSystem\.(?:[A-Za-z]+\.)*([A-Za-z]{3,48}Exception)\b", raw))
+            print("INFO:", label, "managed error types:", ", ".join(sorted(t.decode() for t in classes)) or "none")
             tags = ("dllnotfound", "sqlite", "unauthorized", "connection refused", "operation not permitted",
                     "access denied", "coreclr", "unhandled exception", "bind", "sandbox-exec", "permission",
-                    "file not found", "badimageformat", "timeout", "icu", "not supported", "apphost")
+                    "file not found", "badimageformat", "timeout", "icu", "not supported", "apphost",
+                    "could not load", "not found", "no such file", "format", "tcp", "socket", "unable to load",
+                    "provider", "kestrel", "platform", "crypto", "permission", "http", "dotnet", "configuration",
+                    "runtime", "json", "path", "arm64", "segment", "memory", "libhost", "ssl", "address", "database",
+                    "system.net", "microsoft.entityframeworkcore", "lifetime", "keychain", "file system")
             print("INFO:", label, "log categories:", ", ".join(s for s in tags if s.encode() in data) or "none")
 
 
