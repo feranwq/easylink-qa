@@ -13,8 +13,21 @@ test -x "$sdk/emulator/emulator" && test -x "$sdk/platform-tools/adb"
 test -x "$sdk/build-tools/35.0.0/apksigner"
 
 server_image=docker.io/wqferan/easylink-server@sha256:969e4acd71c1d0c0a04a76db5eb9d8ed59b1cf1f431c6ed1a38f69373dca3d34
-apk_url=https://github.com/feranwq/easylink-releases/releases/download/v1.0.25/EasyLink_1.0.25_600025_universal_release.apk
-apk_sha=3b0164d7a7244704d6d07a52b964fc8f72bbc0055df275f3d7898e95abcddde7
+case "${EASYLINK_ANDROID_VARIANT:-baseline}" in
+    baseline)
+        apk_url=https://github.com/feranwq/easylink-releases/releases/download/v1.0.25/EasyLink_1.0.25_600025_universal_release.apk
+        apk_sha=3b0164d7a7244704d6d07a52b964fc8f72bbc0055df275f3d7898e95abcddde7
+        ;;
+    standard)
+        apk_url=https://github.com/feranwq/easylink-releases/releases/download/v2.0.0-qa.1/EasyLink-7034f386-standard-debug.apk
+        apk_sha=97e76d544a088d0d7d4dc4b96415ceff6c6055a13097dd570aea22c2c10556fa
+        ;;
+    play)
+        apk_url=https://github.com/feranwq/easylink-releases/releases/download/v2.0.0-qa.1/EasyLink-7034f386-play-debug.apk
+        apk_sha=a3fc041fc6de59966e8987851ffef414ade4fa725cc5ef28abf48f9bb98a99f7
+        ;;
+    *) echo 'FAIL: select a pinned Android QA target' >&2; exit 2 ;;
+esac
 app_id=cn.ppps.forwarder.easylink
 apk_activity=cn.ppps.forwarder.activity.SplashActivity
 scratch="$(mktemp -d)"
@@ -60,7 +73,12 @@ fetch() {
         --retry 2 --max-time 90 --output "$scratch/app.apk" "$apk_url"
     printf '%s  %s\n' "$apk_sha" "$scratch/app.apk" | sha256sum --check --status
     "$sdk/build-tools/35.0.0/apksigner" verify "$scratch/app.apk" >/dev/null 2>&1
-    echo 'PASS: immutable published Android APK checksum and signature'
+    info="$("$sdk/build-tools/35.0.0/aapt" dump badging "$scratch/app.apk")"
+    grep -Fq "package: name='$app_id'" <<<"$info"
+    grep -Fq "launchable-activity: name='$apk_activity'" <<<"$info"
+    grep -Eq "^native-code:.*'x86_64'" <<<"$info"
+    printf 'PASS: immutable APK checksum, signature, package, launcher and x86_64 (%s bytes; SHA-256 %s)\n' "$(stat -c %s "$scratch/app.apk")" "$apk_sha"
+    echo 'SCOPE: Android UI against the pinned published 1.x-compatible service; not exact 2.0 service acceptance.'
 }
 fetch
 
