@@ -1,0 +1,45 @@
+name: Android 2.0 candidate runtime QA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/android-2.0-runtime]
+    paths:
+      - '.github/workflows/android-2.0-runtime.yml'
+      - 'qa/android_public_e2e/**'
+      - 'qa/service_probe.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-2-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-runtime:
+    name: Android 2.0 (${{ matrix.variant}}) with isolated published service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standard, play]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check harness syntax and unit tests
+        run: |
+          bash -n qa/android_public_e2e/run.sh
+          python3 -B -m unittest discover -s tests -v
+      - name: Install emulator system libraries (temporary runner only)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yq --no-install-recommends libpulse0 libxkbcommon-x11-0 libxcb-cursor0 socat
+      - name: Check isolated hosted prerequisites
+        run: bash qa/android_public_e2e/provision.sh
+      - name: Verify app upload, download, attachment integrity and account boundaries
+        env:
+          EASYLINK_ANDROID_VARIANT: ${{ matrix.variant }}
+        run: bash qa/android_public_e2e/run.sh
